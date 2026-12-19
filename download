@@ -1,7 +1,0 @@
-credentials.json
-*.json
-!www/manifest.json
-datos_local.csv
-historial_local.csv
-__pycache__/
-.venv/
