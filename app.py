@@ -63,6 +63,13 @@ PRECIOS = [  # (columna en la hoja, etiqueta corta, ícono, id de edición, id d
     ("Precio Pack", "Pack", "📦", "e_pack", "n_pack"),
     ("P. Pck Helada", "Pack helada", "🧊", "e_packh", "n_packh"),
 ]
+# Productos que no son bebidas: solo precio individual y precio pack
+PRECIOS_OTROS = [
+    ("Precio Normal", "Individual", "🏷️", "e_normal", "n_normal"),
+    ("Precio Pack", "Pack", "📦", "e_pack", "n_pack"),
+]
+CATEGORIAS_BEBIDAS = os.environ.get(
+    "CATEGORIAS_BEBIDAS", "Cerveza,Licores,Gaseosas,Agua,Jugos,Energizantes,Rehidratantes")
 
 ICONOS = {
     "cerveza": "🍺", "licores": "🍷", "gaseosas": "🥤", "agua": "💧",
@@ -79,6 +86,18 @@ def normalizar(texto: str) -> str:
     """Minúsculas y sin tildes, para buscar 'anis' y encontrar 'Anís'."""
     texto = unicodedata.normalize("NFKD", str(texto or ""))
     return "".join(c for c in texto if not unicodedata.combining(c)).lower().strip()
+
+
+BEBIDAS = {normalizar(c) for c in CATEGORIAS_BEBIDAS.split(",") if c.strip()}
+
+
+def es_bebida(categoria: str) -> bool:
+    return normalizar(categoria) in BEBIDAS
+
+
+def precios_de(categoria: str):
+    """Campos de precio que corresponden a la categoría."""
+    return PRECIOS if es_bebida(categoria) else PRECIOS_OTROS
 
 
 def icono(categoria: str) -> str:
@@ -447,7 +466,7 @@ def campo_precio(id_, etiqueta, icono_, valor="", ejemplo="N.A."):
 
 def tarjeta(d: dict, con_editar: bool = True):
     bloques = []
-    for col, etiqueta, ic, *_ in PRECIOS:
+    for col, etiqueta, ic, *_ in precios_de(d["cat"]):
         v = d[col]
         if sin_precio(v):
             continue
@@ -510,9 +529,7 @@ pantalla_actualizar = ui.div(
                 ui.input_text("n_producto", "Nombre del producto",
                               placeholder="Ej.: Inca Cola Zero"),
                 ui.input_text("n_tamano", "Tamaño", placeholder="Ej.: 500ml, 1.0LT, 1 unid"),
-                ui.div(*[campo_precio(p[4], p[1], p[2], ejemplo="0,00" if i == 0 else "N.A.")
-                         for i, p in enumerate(PRECIOS)], class_="campos"),
-                ui.div("Deja vacío lo que no aplica (quedará como N.A.).", class_="ayuda"),
+                ui.output_ui("campos_nuevo"),
                 ui.input_action_button("agregar", "➕ Agregar producto", class_="btn-principal"),
             ),
             id="formulario",
@@ -728,7 +745,7 @@ def server(input, output, session):
             ui.div(ui.tags.small("PRECIOS ACTUALES", style="font-weight:800;color:#6b6385"),
                    tarjeta(d, con_editar=False), class_="actual"),
             ui.div(*[campo_precio(p[3], p[1], p[2], valor_en_campo(d[p[0]]),
-                                  "0,00" if i == 0 else "N.A.") for i, p in enumerate(PRECIOS)],
+                                  "0,00" if i == 0 else "N.A.") for i, p in enumerate(precios_de(d["cat"]))],
                    class_="campos"),
             ui.div("Puedes escribir 2.50 o 2,50. Deja vacío lo que no aplica.", class_="ayuda"),
             ui.input_action_button("guardar", "💾 Guardar cambios", class_="btn-principal"),
@@ -755,10 +772,16 @@ def server(input, output, session):
         if not d or not nombre_trabajador():
             return
         nuevos, cambios = [], []
+        visibles = {p[0] for p in precios_de(d["cat"])}
         for col, etiqueta, ic, id_e, _ in PRECIOS:
+            antes = d[col]
+            if col not in visibles:  # campo oculto: se deja como está en la hoja
+                nuevos.append(antes)
+                continue
+            if col == "Precio Normal" and not es_bebida(d["cat"]):
+                etiqueta = "Individual"
             vacio = "" if col == "Precio Normal" else "N.A."
             nuevo = precio_para_hoja(input[id_e]() or "", vacio)
-            antes = d[col]
             nuevos.append(nuevo)
             if normalizar(nuevo) != normalizar(antes) and not (sin_precio(nuevo) and sin_precio(antes)):
                 cambios.append((f"{ic} {etiqueta}", antes or "—", nuevo or "—"))
@@ -777,6 +800,23 @@ def server(input, output, session):
         ))
 
     # ---- producto nuevo -------------------------------------------------------
+    @render.ui
+    def campos_nuevo():
+        cat = input.n_cat() or ""
+        campos = precios_de(cat)
+        with reactive.isolate():  # conserva lo ya escrito si cambia la categoría
+            previos = {p[4]: (input[p[4]]() if p[4] in input else "") or "" for p in campos}
+        tipo = ("🥤 Bebida: precio normal, helada y packs." if es_bebida(cat)
+                else "📦 Producto: precio individual y precio pack.") if cat else \
+            "Elige la categoría para ver los precios que aplican."
+        return TagList(
+            ui.div(tipo, class_="ayuda", style="margin-top:0"),
+            ui.div(*[campo_precio(p[4], p[1], p[2], previos[p[4]],
+                                  "0,00" if i == 0 else "N.A.") for i, p in enumerate(campos)],
+                   class_="campos"),
+            ui.div("Deja vacío lo que no aplica (quedará como N.A.).", class_="ayuda"),
+        )
+
     @reactive.effect
     @reactive.event(input.agregar)
     def _agregar():
@@ -786,8 +826,9 @@ def server(input, output, session):
         prod = (input.n_producto() or "").strip()
         tam = (input.n_tamano() or "").strip()
         normal = precio_para_hoja(input.n_normal() or "", "")
+        campos = precios_de(cat)
         faltan = [n for n, v in (("categoría", cat), ("nombre", prod), ("tamaño", tam),
-                                 ("precio normal", normal)) if not v]
+                                 (f"precio {campos[0][1].lower()}", normal)) if not v]
         if faltan:
             ui.notification_show("Falta: " + ", ".join(faltan), type="warning", duration=4)
             return
@@ -796,11 +837,13 @@ def server(input, output, session):
                 ui.notification_show("Ese producto ya existe. Cámbialo desde «Cambiar precio».",
                                      type="warning", duration=5)
                 return
+        visibles = {p[0]: p for p in campos}
         valores = [cat, prod, tam, normal] + [
-            precio_para_hoja(input[p[4]]() or "") for p in PRECIOS[1:]]
+            precio_para_hoja(input[p[4]]() or "") if p[0] in visibles else "N.A."
+            for p in PRECIOS[1:]]
         pendiente.set({"tipo": "nuevo", "valores": valores})
-        filas = [(f"{p[2]} {p[1]}", "", v) for p, v in zip(PRECIOS, valores[3:])
-                 if not sin_precio(v)]
+        filas = [(f"{visibles[p[0]][2]} {visibles[p[0]][1]}", "", v)
+                 for p, v in zip(PRECIOS, valores[3:]) if p[0] in visibles and not sin_precio(v)]
         ui.modal_show(ui.modal(
             ui.p(ui.tags.b(prod), f" · {tam} · {icono(cat)} {cat}"),
             tabla_cambios(filas),
